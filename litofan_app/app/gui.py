@@ -15,9 +15,9 @@ from PySide6.QtWidgets import (
 from PySide6.QtCore import Qt, QThread, Signal, QSettings
 from PySide6.QtGui import QPixmap, QImage
 
-from .orchestrator import Orchestrator, ProcessingParams
-from .file_manager import FileManager
-from .logger_config import get_logger
+from app.orchestrator import Orchestrator, ProcessingParams
+from app.file_manager import FileManager
+from app.logger_config import get_logger
 
 
 logger = get_logger("gui")
