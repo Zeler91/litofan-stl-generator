@@ -56,7 +56,8 @@ class LitofanMainWindow(QMainWindow):
         
         self.init_ui()
         self.load_settings()
-        self.check_blender_path()
+        # ИЗМЕНЕНИЕ: check_blender_path() теперь вызывается из load_settings()
+        # self.check_blender_path() 
     
     def init_ui(self):
         """Инициализация интерфейса"""
@@ -79,9 +80,11 @@ class LitofanMainWindow(QMainWindow):
         self.combo_template.currentTextChanged.connect(self.on_template_changed)
         template_layout.addWidget(self.combo_template)
         
-        self.btn_select_scene = QPushButton("Выбрать .blend")
-        self.btn_select_scene.clicked.connect(self.select_scene_file)
-        template_layout.addWidget(self.btn_select_scene)
+        # ИЗМЕНЕНИЕ: Кнопка "Выбрать .blend" заменена на "Задать источник..."
+        self.btn_select_template_source = QPushButton("Задать источник...")
+        self.btn_select_template_source.clicked.connect(self.select_template_source)
+        template_layout.addWidget(self.btn_select_template_source)
+        
         scene_layout.addLayout(template_layout)
         
         self.label_scene_path = QLabel("Не выбрано")
@@ -137,7 +140,7 @@ class LitofanMainWindow(QMainWindow):
         self.spinbox_bottom_cut.setMinimum(0.0)
         self.spinbox_bottom_cut.setMaximum(10.0)
         self.spinbox_bottom_cut.setSingleStep(0.01)
-        self.spinbox_bottom_cut.setValue(0.5)
+        self.spinbox_bottom_cut.setValue(3.0)
         self.spinbox_bottom_cut.setDecimals(2)
         bottom_cut_layout.addWidget(self.spinbox_bottom_cut)
         params_layout.addLayout(bottom_cut_layout)
@@ -221,16 +224,33 @@ class LitofanMainWindow(QMainWindow):
         log_group.setLayout(log_layout)
         main_layout.addWidget(log_group)
         
-        # Загружаем доступные шаблоны
-        self.load_templates()
+        # ИЗМЕНЕНИЕ: Загрузка шаблонов теперь происходит в 'load_settings'
+        # self.load_templates()
     
+    # ИЗМЕНЕНИЕ: Метод полностью переписан
     def load_templates(self):
-        """Загружает список доступных шаблонов"""
-        templates_dir = Path(__file__).parent.parent / "blender_scripts" / "templates"
-        if templates_dir.exists():
-            templates = list(templates_dir.glob("*.blend"))
-            for template in templates:
-                self.combo_template.addItem(template.name, str(template))
+        """Загружает список доступных шаблонов из Orchestrator"""
+        self.combo_template.clear()
+        
+        if self.orchestrator:
+            templates = self.orchestrator.get_available_templates()
+            
+            if not templates:
+                self.combo_template.addItem("Шаблоны не найдены", None)
+                self.combo_template.setEnabled(False)
+            else:
+                for template in templates:
+                    self.combo_template.addItem(Path(template).name, str(template))
+                
+                # Блокируем, если только один шаблон (т.е. выбран файл)
+                if len(templates) == 1:
+                    self.combo_template.setEnabled(False)
+                else:
+                    self.combo_template.setEnabled(True)
+        else:
+            self.combo_template.addItem("Источник не задан", None)
+            self.combo_template.setEnabled(False)
+
     
     def on_template_changed(self, text):
         """Обработчик изменения шаблона"""
@@ -241,20 +261,33 @@ class LitofanMainWindow(QMainWindow):
                 # Автоматически устанавливаем имя файла
                 base_name = Path(template_path).stem
                 self.lineedit_filename.setText(base_name)
+            else:
+                # ИЗМЕНЕНИЕ: Очистка, если данных нет
+                self.label_scene_path.setText("Не выбрано")
     
-    def select_scene_file(self):
-        """Выбор файла сцены"""
-        file_path, _ = QFileDialog.getOpenFileName(
-            self,
-            "Выберите файл сцены Blender",
-            "",
-            "Blender Files (*.blend)"
+    # ИЗМЕНЕНИЕ: Метод 'select_scene_file' удален
+    
+    # ИЗМЕНЕНИЕ: Добавлен новый метод для выбора источника
+    def select_template_source(self):
+        """Выбирает путь к директории с шаблонами или к одному .blend файлу"""
+        choice = QMessageBox.question(
+            self, 
+            "Выбор источника шаблонов", 
+            "Вы хотите выбрать один .blend файл?\n\n(Нажмите 'Нет' для выбора папки с шаблонами)",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No
         )
-        if file_path:
-            self.label_scene_path.setText(file_path)
-            base_name = Path(file_path).stem
-            self.lineedit_filename.setText(base_name)
-    
+        
+        path_str = ""
+        if choice == QMessageBox.StandardButton.Yes:
+            path_str, _ = QFileDialog.getOpenFileName(self, "Выберите .blend файл шаблона", "", "Blender Files (*.blend)")
+        else:
+            path_str = QFileDialog.getExistingDirectory(self, "Выберите директорию с шаблонами")
+        
+        if path_str:
+            self.settings.setValue("template_path", path_str) # Сохраняем
+            self.log_message(f"Источник шаблонов установлен: {path_str}")
+            self.setup_orchestrator_and_load_templates() # Перезагружаем
+
     def select_texture_file(self):
         """Выбор файла текстуры"""
         file_path, _ = QFileDialog.getOpenFileName(
@@ -292,17 +325,15 @@ class LitofanMainWindow(QMainWindow):
         """Обработчик изменения чекбокса Top_cut"""
         self.spinbox_top_cut.setEnabled(checked)
     
+    # ИЗМЕНЕНИЕ: Логика перенесена в 'setup_orchestrator_and_load_templates'
     def check_blender_path(self):
         """Проверяет и запрашивает путь к Blender"""
         blender_path = self.settings.value("blender_path", "")
         if not blender_path or not Path(blender_path).exists():
             self.request_blender_path()
         else:
-            try:
-                self.orchestrator = Orchestrator(Path(blender_path), self.file_manager)
-            except Exception as e:
-                QMessageBox.critical(self, "Ошибка", f"Не удалось инициализировать Blender: {str(e)}")
-                self.request_blender_path()
+            # Путь есть, просто настраиваемся
+            self.setup_orchestrator_and_load_templates()
     
     def request_blender_path(self):
         """Запрашивает путь к Blender у пользователя"""
@@ -313,24 +344,61 @@ class LitofanMainWindow(QMainWindow):
             "Executable Files (*.exe);;All Files (*)"
         )
         if file_path:
-            try:
-                self.orchestrator = Orchestrator(Path(file_path), self.file_manager)
-                self.settings.setValue("blender_path", file_path)
-                self.log_message("Blender path установлен")
-            except Exception as e:
-                QMessageBox.critical(self, "Ошибка", f"Неверный путь к Blender: {str(e)}")
-    
+            # ИЗМЕНЕНИЕ: Сохраняем и вызываем общую настройку
+            self.settings.setValue("blender_path", file_path)
+            self.setup_orchestrator_and_load_templates()
+        else:
+            # ИЗМЕНЕНИЕ: Если пользователь отменил, все равно запускаем настройку
+            # (она покажет, что Blender не настроен)
+            self.setup_orchestrator_and_load_templates()
+
+    # ИЗМЕНЕНИЕ: Добавлен новый метод для централизованной настройки
+    def setup_orchestrator_and_load_templates(self):
+        """Инициализирует Orchestrator и загружает шаблоны на основе сохраненных путей"""
+        blender_path = self.settings.value("blender_path", "")
+        template_path = self.settings.value("template_path", "")
+        
+        if not blender_path or not Path(blender_path).exists():
+            self.log_message("Путь к Blender не задан или неверен.")
+            self.orchestrator = None
+            self.load_templates() # Обновит UI (покажет "Источник не задан")
+            return
+
+        if not template_path or not Path(template_path).exists():
+            self.log_message("Путь к шаблонам не задан или неверен.")
+            self.orchestrator = None # Оркестратор можно создать, но он не найдет шаблонов
+            self.load_templates() # Обновит UI (покажет "Источник не задан")
+            return
+            
+        try:
+            self.orchestrator = Orchestrator(
+                Path(blender_path), 
+                self.file_manager, 
+                template_path=Path(template_path)
+            )
+            self.log_message("Orchestrator успешно настроен.")
+        except Exception as e:
+            self.orchestrator = None
+            self.log_message(f"Ошибка инициализации Orchestrator: {str(e)}")
+            QMessageBox.critical(self, "Ошибка", f"Не удалось инициализировать Orchestrator: {str(e)}")
+        
+        self.load_templates() # Загружаем шаблоны в любом случае (даже если orchestrator=None)
+
     def create_stl(self):
         """Создает STL файл"""
         if self.orchestrator is None:
-            QMessageBox.warning(self, "Ошибка", "Путь к Blender не установлен")
-            self.check_blender_path()
+            QMessageBox.warning(self, "Ошибка", "Настройка не завершена. Проверьте путь к Blender и источник шаблонов.")
+            # ИЗМЕНЕНИЕ: Проверяем оба пути
+            self.check_blender_path() 
+            if not self.settings.value("template_path"):
+                self.select_template_source()
             return
         
         # Получаем параметры из UI
-        scene_path = self.label_scene_path.text()
-        if scene_path == "Не выбрано" or not Path(scene_path).exists():
-            QMessageBox.warning(self, "Ошибка", "Выберите файл сцены")
+        # ИЗМЕНЕНИЕ: Получаем путь из 'currentData'
+        scene_path = self.combo_template.currentData()
+        if not scene_path or not Path(scene_path).exists():
+            QMessageBox.warning(self, "Ошибка", "Выберите корректный файл сцены из списка.")
             return
         
         texture_path = self.label_texture_path.text()
@@ -422,9 +490,9 @@ class LitofanMainWindow(QMainWindow):
                     self,
                     "Успех",
                     message,
-                    QMessageBox.Yes | QMessageBox.No
+                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No
                 )
-                if reply == QMessageBox.Yes:
+                if reply == QMessageBox.StandardButton.Yes:
                     import platform
                     import subprocess
                     system = platform.system()
@@ -448,10 +516,19 @@ class LitofanMainWindow(QMainWindow):
         self.textedit_logs.append(message)
         logger.info(message)
     
+    # ИЗМЕНЕНИЕ: Метод 'load_settings' теперь выполняет настройку
     def load_settings(self):
-        """Загружает настройки"""
-        # Можно добавить загрузку других настроек
-        pass
+        """Загружает настройки и инициализирует Orchestrator"""
+        self.log_message("Загрузка настроек...")
+        self.setup_orchestrator_and_load_templates()
+        
+        # Проверяем, что все настроено, если нет - запрашиваем
+        if not self.settings.value("blender_path"):
+            self.log_message("Путь к Blender не найден. Запрос...")
+            self.request_blender_path()
+        elif not self.settings.value("template_path"):
+            self.log_message("Источник шаблонов не найден. Запрос...")
+            self.select_template_source()
     
     def closeEvent(self, event):
         """Обработчик закрытия окна"""
@@ -460,9 +537,9 @@ class LitofanMainWindow(QMainWindow):
                 self,
                 "Подтверждение",
                 "Обработка еще выполняется. Завершить приложение?",
-                QMessageBox.Yes | QMessageBox.No
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No
             )
-            if reply == QMessageBox.Yes:
+            if reply == QMessageBox.StandardButton.Yes:
                 self.processing_thread.terminate()
                 event.accept()
             else:
@@ -484,4 +561,3 @@ def main():
 
 if __name__ == "__main__":
     main()
-
